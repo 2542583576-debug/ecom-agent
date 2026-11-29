@@ -226,10 +226,10 @@ $env:SMS_DEV_MODE=0
 ### 4. CI 回归（pytest + GitHub Actions）
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest    # 10 项，约 5 秒，不调 API、无需 .env
+.\.venv\Scripts\python.exe -m pytest    # 11 项，约 5 秒，不调 API、无需 .env
 ```
 
-`.github/workflows/ci.yml` 在 **push / PR 到 `master`** 时安装 `requirements.txt` 并执行 `python -m pytest`。任一用例失败 pytest 非零退出，CI Job 随之失败。已在**无 `.env` 的隔离副本**中实跑 10/10，验证了 CI 等效环境；推送到远端后 Actions 才会真正运行。
+`.github/workflows/ci.yml` 在 **push / PR 到 `master`** 时安装 `requirements.txt` 并执行 `python -m pytest`。任一用例失败 pytest 非零退出，CI Job 随之失败。已在**无 `.env` 的隔离副本**中实跑 11/11，验证了 CI 等效环境；推送到远端后 Actions 才会真正运行。
 
 > 说明：自动触发与失败标记由工作流保证；「失败禁止合并」还需在 GitHub 仓库 `Settings → Branches` 给 `master` 配置 branch protection，勾选要求该 check 通过——这是仓库侧设置，不在代码内。
 
@@ -266,7 +266,7 @@ print(obs.summarize_by_node(events))   # 每节点 count / p50_ms / p95_ms / min
 | 语义救回（修复后两次） | 2–3 条（模型换措辞） |
 | 工具调用正确率 | 10/11 (91%) |
 | 节点路径断言 | 16/16 (100%) |
-| M-2 参数断言（工具名+单号+后四位） | 10/11（两次；第 3 次明细为 T04 缺参波动） |
+| M-2 参数断言（工具名+单号+后四位） | 11/11 |
 | M-3 异常恢复+落单（工具失败/空返回/越权拒绝） | 3/3 (100%)（修复落单统计口径后） |
 | 真实链路单轮耗时（nudge 修复后） | 5.3–6.0s（修复前 6.5–10.2s，同一问题实测） |
 | 界面端到端（`ui_test.py` 买家助手六条标准） | 20/20 |
