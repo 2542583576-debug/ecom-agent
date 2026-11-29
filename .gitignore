@@ -2,3 +2,9 @@
 .venv/
 __pycache__/
 tickets.json
+ecom.db
+ecom.db-*
+checkpoints.sqlite3
+checkpoints.sqlite3-*
+obs.jsonl
+.idea/

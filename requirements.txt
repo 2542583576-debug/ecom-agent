@@ -1,1 +1,6 @@
 streamlit>=1.67
+langgraph>=1.2
+langgraph-checkpoint-sqlite>=3.1
+fastapi>=0.115
+uvicorn>=0.54
+pytest>=8.0

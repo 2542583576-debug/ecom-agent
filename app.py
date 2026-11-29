@@ -1,333 +1,279 @@
+"""买家智能助手：C 端对话形态 + 双视角证据层。
+
+- 主界面只有对话气泡与输入框，不出现坐席工作台概念
+- 演示视角（默认）额外展示节点轨迹与工具详情，作为工程能力证据；买家视角隐藏
+- 证据面板对手机号后四位与用户 ID 做掩码，不在界面泄露凭证
+- 确认关卡不在界面暴露（底层节点保留作 checkpoint 工程证据）；转人工后台落单，工单号出现在对话里
+"""
+
+import html
+import json
 import time
+import uuid
+
 import streamlit as st
-import streamlit.components.v1 as components
-from agent import handle, new_messages, load_tickets, transcribe
 
-st.set_page_config(page_title="在线客服", page_icon="💬", layout="centered")
+import agent as agent_module
+from agent import RunTrace, handle, new_messages, transcribe
+from demo_chat import DemoChat
 
-# ---------- 样式 ----------
+_REAL_CHAT = agent_module.chat  # 真实模型调用，切回「真实模式」时恢复
+
+st.set_page_config(page_title="智能购物助手", page_icon="🛍️", layout="wide")
+
 st.markdown("""
 <style>
-.block-container{max-width:460px;margin:0 auto;padding:0 0 20px 0;}
-div[data-testid="stAppViewContainer"]{background:#eef1f6;}
-[data-testid="stHeader"]{background:#eef1f6;}
-.stButton>button{
-  font-family:"Segoe UI Emoji","Apple Color Emoji","Microsoft YaHei",sans-serif;
-  font-size:19px;border-radius:12px;border:1px solid #e6e9ef;background:#fff;
-  box-shadow:0 1px 3px rgba(0,0,0,.05);transition:all .15s ease;color:#333;
-}
-.stButton>button:hover{border-color:#cfd6e0;background:#f8fafd;transform:translateY(-1px);}
-/* 图标按钮：正方形、图标居中、去掉文字标签留白 */
-.stButton>button:has([data-testid="stButtonIcon"]),
-.stFormSubmitButton>button:has([data-testid="stButtonIcon"]){
-  min-width:42px;height:42px;padding:0 10px;display:flex;align-items:center;
-  justify-content:center;gap:0;font-size:0;
-}
-.stButton>button:has([data-testid="stButtonIcon"]) [data-testid="stButtonIcon"],
-.stFormSubmitButton>button:has([data-testid="stButtonIcon"]) [data-testid="stButtonIcon"]{
-  font-size:22px;margin:0;
-}
-[data-testid="stTextInput"] input{
-  border-radius:20px !important;border:1px solid #e6e9ef !important;height:40px;padding-left:14px;
-}
-[data-testid="stTextInput"] input:focus{
-  border-color:#ff8ba0 !important;box-shadow:0 0 0 2px rgba(255,138,160,.15) !important;
-}
-/* 快捷问题按钮：小一号、粉色描边 */
-.quick-btn>button{
-  font-size:12px !important;padding:6px 4px !important;border-radius:16px !important;
-  border:1px solid #ffc2cf !important;background:#fff7f9 !important;color:#d3687f !important;
-  box-shadow:none !important;
-}
-.quick-btn>button:hover{background:#ffe6ec !important;border-color:#ff9db2 !important;}
-/* ===== 真正的左右对话：用户消息整体翻转到右侧 ===== */
-div[data-testid="stChatMessage"]:has(.user-mark){
-  flex-direction:row-reverse;
-}
-div[data-testid="stChatMessage"]:has(.user-mark) [data-testid="stChatMessageContent"]{
-  display:flex;flex-direction:column;align-items:flex-end;
-}
-/* 气泡化：客服白底、用户浅蓝底，圆角 */
-div[data-testid="stChatMessage"] [data-testid="stChatMessageContent"] > div:first-child{
-  background:#fff;border:1px solid #eef0f4;border-radius:4px 14px 14px 14px;
-  padding:8px 12px;box-shadow:0 1px 4px rgba(0,0,0,.06);max-width:100%;
-}
-div[data-testid="stChatMessage"]:has(.user-mark) [data-testid="stChatMessageContent"] > div:first-child{
-  background:#dcecff;border-color:#cfe3fb;border-radius:14px 4px 14px 14px;
-}
+.block-container{max-width:1200px;padding:18px 0 24px 0;}
+div[data-testid="stAppViewContainer"]{background:#f5f7fb;}
+[data-testid="stHeader"]{background:#f5f7fb;}
+.assist-head{background:#fff;border:1px solid #e7ebf2;border-radius:14px;
+  padding:12px 20px;margin-bottom:14px;box-shadow:0 2px 8px rgba(0,0,0,.03);}
+.assist-head h1{font-size:17px;margin:0;color:#2b2b2b;letter-spacing:.3px;}
+.assist-head span{font-size:12px;color:#8892a4;margin-left:10px;}
+.node-chip{display:inline-block;padding:3px 9px;margin:2px 3px;border-radius:12px;
+  background:#e8eefc;border:1px solid #cfdbf7;color:#34509a;font-size:11px;font-weight:600;}
+.node-chip.recover{background:#fff0e8;border-color:#ffd0b0;color:#b35a20;}
+.node-chip.respond{background:#e7f6ee;border-color:#bfe6cf;color:#20794a;}
+.trace-box{background:#fff;border:1px solid #e7ebf2;border-radius:10px;padding:10px 12px;}
+.quick-note{font-size:11px;color:#9aa3b2;margin-top:2px;}
+.stButton>button{border-radius:9px;}
 </style>
 """, unsafe_allow_html=True)
 
 # ---------- 会话状态 ----------
-defaults = {
-    "messages": None, "chat": [], "last_calls": [], "draft": "",
-    "pending_image": None, "show_audio": False, "show_emoji": False,
-    "show_more": None, "show_plus": False,
-    "pending_insert": "", "clear_draft": False, "pending_reply": None,
+DEFAULTS = {
+    "session_id": None, "messages": None, "last_calls": [], "last_trace": None,
+    "pending_reply": None, "chat": [], "view_mode": "演示视角",
+    "show_audio": False,
+    "run_mode": "离线演示（不调 API）",
 }
-for k, v in defaults.items():
-    if k not in st.session_state:
-        st.session_state[k] = v
+for key, value in DEFAULTS.items():
+    if key not in st.session_state:
+        st.session_state[key] = value
 if st.session_state.messages is None:
     st.session_state.messages = new_messages()
 
-WELCOME = "亲亲，您好呀，很高兴为您服务，请问有什么可以帮您的~"
-
-# 欢迎语下方的快捷问题：显示文字 -> 发送给 AI 的问题
-QUICK_REPLIES = [
-    ("会员专属优惠", "会员有哪些专属优惠？"),
-    ("发货问题", "我的订单什么时候发货？"),
-    ("下单必看", "下单需要注意什么？"),
-    ("七天无理由退货", "七天无理由退货的规则是什么？"),
-    ("包邮与运费规则", "包邮和运费的规则是什么？"),
-]
-
-TIME_GAP = 300  # 间隔超过 5 分钟才显示时间
+SENSITIVE_KEYS = {"phone_tail", "user_id"}
 
 
-def show_time(ts):
-    st.markdown(
-        f"<div style='text-align:center;color:#aab;font-size:11px;margin:10px 0 4px;'>{ts}</div>",
-        unsafe_allow_html=True)
+def mask_payload(value):
+    """证据面板脱敏：凭证字段只显示掩码，原始值留在底层 trace。"""
+    if isinstance(value, dict):
+        return {
+            k: ("****" if k in SENSITIVE_KEYS else mask_payload(v))
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [mask_payload(v) for v in value]
+    return value
 
 
-def render_bubble(role, content, image=None, ts=None, with_time=False):
-    """原生 chat_message 保证文字渲染；用户消息埋 .user-mark 用 CSS 翻到右侧。"""
-    if with_time and ts:
-        show_time(ts)
-    is_user = role == "user"
-    with st.chat_message("user" if is_user else "assistant"):
-        if image:
-            st.image(image, width=160)
-        st.markdown(str(content))
-        if is_user:
-            # 隐藏标记：CSS 通过 :has(.user-mark) 识别并右对齐
-            st.markdown('<span class="user-mark" style="display:none;"></span>',
-                        unsafe_allow_html=True)
+def tool_results():
+    """只取本轮工具原始返回：最后一条 user 消息之后、上限 6 条。
+
+    证据面板必须与当前这轮答复对应；若取全部历史，上一轮的返回会混进来，
+    看起来像「本轮明明没调工具却有原始返回」。
+    """
+    messages = st.session_state.messages or []
+    last_user = -1
+    for i, message in enumerate(messages):
+        if message.get("role") == "user":
+            last_user = i
+    results = []
+    for message in messages[last_user + 1:]:
+        if message.get("role") != "tool":
+            continue
+        try:
+            results.append(json.loads(message.get("content") or "{}"))
+        except Exception:
+            results.append({"raw": message.get("content")})
+        if len(results) >= 6:
+            break
+    return results
 
 
-def send_question(q, image=None):
-    """把一条问题作为用户消息写入，并安排 AI 回复。"""
-    now = time.time()
+def submit(question):
+    """快捷场景按钮：把问题挂起，下一轮由 run_turn 统一执行。"""
+    st.session_state.pending_reply = question
+
+
+def append_message(role, content):
     st.session_state.chat.append({
-        "role": "user", "content": q, "image": image,
-        "ts": time.strftime("%H:%M"), "epoch": now,
+        "role": role, "content": content,
+        "ts": time.strftime("%H:%M:%S"), "epoch": time.time(),
     })
-    ask = q
-    if image:
-        ask += "（用户发来图片，但你是文本模型看不了，请礼貌说明并回答文字问题。）"
-    st.session_state.pending_reply = ask
-    st.session_state.clear_draft = True
-    st.session_state.pending_image = None
-    st.session_state.show_more = None
-    st.session_state.show_plus = False
 
 
-# ---------- 顶部标题栏 ----------
-st.markdown("""
-<div style="display:flex;align-items:center;justify-content:center;gap:8px;padding:13px 4px;
-            background:#fff;border-bottom:1px solid #eef0f4;margin:0 0 10px 0;
-            border-radius:0 0 16px 16px;box-shadow:0 2px 8px rgba(0,0,0,.03);">
-  <span style="font-size:19px;">💬</span>
-  <span style="font-weight:600;font-size:16px;color:#2b2b2b;letter-spacing:.5px;">在线客服</span>
-</div>
-""", unsafe_allow_html=True)
+def render_bubble(role, content, ts=""):
+    with st.chat_message(role):
+        body = html.escape(str(content)).replace("\n", "<br>")
+        st.markdown(body, unsafe_allow_html=True)
+        if ts:
+            st.caption(ts)
 
-# ---------- 聊天记录 ----------
-if not st.session_state.chat:
-    render_bubble("assistant", WELCOME)
-    # 可点击的常用问题
-    st.markdown("<div style='margin:4px 42px 8px 42px;'>", unsafe_allow_html=True)
-    cols = st.columns(len(QUICK_REPLIES))
-    for i, (label, q) in enumerate(QUICK_REPLIES):
-        with cols[i]:
-            with st.container():
-                st.markdown('<div class="quick-btn">', unsafe_allow_html=True)
-                if st.button(label, key=f"quick_{i}", use_container_width=True):
-                    send_question(q)
-                    st.rerun()
-                st.markdown('</div>', unsafe_allow_html=True)
-    st.markdown("</div>", unsafe_allow_html=True)
-else:
-    prev_epoch = None
-    for item in st.session_state.chat:
-        cur = item.get("epoch", 0)
-        need_time = prev_epoch is None or (cur - prev_epoch) >= TIME_GAP
-        render_bubble(item["role"], item["content"], item.get("image"),
-                      item.get("ts"), with_time=need_time)
-        prev_epoch = cur
 
-st.markdown("<div style='height:6px;'></div>", unsafe_allow_html=True)
+def run_turn(question):
+    """同一轮内完成：用户消息上屏 → 查询中占位 → 执行 → 回答上屏。
 
-# ---------- 客服回复（显示在聊天记录下方、输入框上方）----------
-if st.session_state.pending_reply is not None:
-    ask = st.session_state.pending_reply
-    st.session_state.pending_reply = None
-    with st.status("客服正在回复…", expanded=True) as status:
-        answer, msgs, calls = handle(ask, st.session_state.messages)
-        status.update(label="客服已回复", state="complete", expanded=False)
+    不再用「先 append 再 rerun」的两段式，避免用户提交后页面空一跳。
+    """
+    append_message("user", question)
+    render_bubble("user", question, st.session_state.chat[-1]["ts"])
+
+    offline = st.session_state.run_mode.startswith("离线")
+    agent_module.chat = DemoChat() if offline else _REAL_CHAT
+
+    if st.session_state.session_id is None:
+        st.session_state.session_id = f"buyer-{uuid.uuid4().hex[:8]}"
+
+    trace = RunTrace(question)
+    holder = st.empty()
+    with holder.container():
+        with st.chat_message("assistant"):
+            st.markdown("正在查询…")
+    try:
+        with st.spinner("正在查询…"):
+            # 演示模式不传 session_id：不写 checkpoints，也不依赖真实模型的历史上下文
+            if offline:
+                answer, msgs, calls = handle(
+                    question, st.session_state.messages, trace=trace)
+            else:
+                answer, msgs, calls = handle(
+                    question, st.session_state.messages, trace=trace,
+                    session_id=st.session_state.session_id,
+                )
+    finally:
+        holder.empty()
+
     st.session_state.messages = msgs
     st.session_state.last_calls = calls
-    st.session_state.chat.append({
-        "role": "assistant", "content": answer,
-        "ts": time.strftime("%H:%M"), "epoch": time.time(),
-    })
+    st.session_state.last_trace = trace.as_dict()
+    append_message("assistant", answer)
     st.rerun()
 
-# 在输入框创建之前合并待插入内容（避开 Streamlit 1.67 限制）
-if st.session_state.pending_insert:
-    st.session_state.draft = st.session_state.get("draft", "") + st.session_state.pending_insert
-    st.session_state.pending_insert = ""
-if st.session_state.clear_draft:
-    st.session_state.draft = ""
-    st.session_state.clear_draft = False
 
-# ---------- 底部输入区 ----------
-mic, smile, box, clr, plus = st.columns([0.7, 0.7, 3.2, 0.7, 0.7])
-with mic:
-    if st.button("", icon=":material/mic:", help="语音转文字", use_container_width=True):
-        st.session_state.show_audio = not st.session_state.show_audio
-        st.session_state.show_emoji = False
-        st.session_state.show_plus = False
-with smile:
-    if st.button("", icon=":material/mood:", help="表情", use_container_width=True):
-        st.session_state.show_emoji = not st.session_state.show_emoji
-        st.session_state.show_audio = False
-        st.session_state.show_plus = False
-with clr:
-    if st.button("", icon=":material/delete_sweep:", help="清空对话", use_container_width=True):
+# ---------- 顶部 ----------
+head_left, head_right = st.columns([5, 1])
+with head_left:
+    st.markdown("""
+<div class="assist-head">
+  <h1>🛍️ 智能购物助手 · 订单与物流</h1>
+  <span>输入订单号与手机号后四位，回车即可查询</span>
+</div>
+""", unsafe_allow_html=True)
+with head_right:
+    if st.button("新对话", use_container_width=True):
+        st.session_state.session_id = None
         st.session_state.messages = new_messages()
-        st.session_state.chat = []
         st.session_state.last_calls = []
-        st.session_state.pending_image = None
-        st.session_state.pending_insert = ""
-        st.session_state.clear_draft = True
+        st.session_state.last_trace = None
+        st.session_state.chat = []
         st.session_state.pending_reply = None
-        st.session_state.show_more = None
-        st.session_state.show_plus = False
         st.rerun()
-with plus:
-    if st.button("", icon=":material/add:", help="更多功能", use_container_width=True):
-        st.session_state.show_plus = not st.session_state.show_plus
-        st.session_state.show_emoji = False
-        st.session_state.show_audio = False
 
-# 用表单支持回车发送
-with box:
-    with st.form("chat_form", clear_on_submit=False):
-        fin, fsend = st.columns([4.0, 1.0])
-        with fin:
-            st.text_input("输入内容...", key="draft", label_visibility="collapsed")
-        with fsend:
-            send_clicked = st.form_submit_button(
-                "", icon=":material/send:", help="发送", use_container_width=True,
-                type="primary")
+run_mode = st.radio(
+    "运行模式", ["离线演示（不调 API）", "真实模型（需百炼余额）"],
+    horizontal=True, key="run_mode",
+)
+if run_mode.startswith("离线"):
+    st.caption("演示模式用假模型驱动真实状态图，不消耗 API；任务规划、工具协同、异常恢复均真实运行。")
+else:
+    st.caption("真实模式会调用百炼 API；账户欠费时会返回 [API错误 400]，请改用离线演示。")
 
-# 语音转文字面板
-if st.session_state.show_audio:
-    with st.container(border=True):
-        st.caption(":material/mic: 点击录音，说完自动转成文字填入输入框")
-        audio = st.audio_input("录音", key="voice")
-        if audio is not None:
-            with st.spinner("正在识别语音…"):
-                text = transcribe(audio.getvalue(), audio.type or "audio/wav")
-            if text and not text.startswith("["):
-                st.session_state.pending_insert = text
-                st.session_state.show_audio = False
-                st.rerun()
-            else:
-                st.warning(text)
+chat_col, evidence_col = st.columns([2, 1], gap="medium")
 
-# 表情面板
-if st.session_state.show_emoji:
-    with st.container(border=True):
-        ecols = st.columns(8)
-        for i, e in enumerate(["😊", "👍", "🙏", "😡", "😂", "❤️", "🎉", "🤝"]):
-            with ecols[i]:
-                if st.button("", icon=e, key=f"emoji_{i}", use_container_width=True):
-                    st.session_state.pending_insert += e
+# =========================================================
+# 主区：对话气泡 + 输入框 + 快捷提问
+# =========================================================
+with chat_col:
+    view_mode = st.radio(
+        "视角", ["买家视角", "演示视角"], horizontal=True,
+        key="view_mode", label_visibility="collapsed",
+    )
+
+    # ---------- 对话气泡（历史）----------
+    for item in st.session_state.chat:
+        render_bubble(
+            "user" if item.get("role") == "user" else "assistant",
+            item.get("content", ""), item.get("ts", ""),
+        )
+    if not st.session_state.chat:
+        st.caption("输入订单号与手机号后四位即可查询。")
+
+    # ---------- Agent 能力场景按钮 ----------
+    scenes = [
+        ("① 自主规划 + 多工具协同", "我的订单1001尾号8823到哪了？运费多少？"),
+        ("② 异常恢复 + 统一拒绝", "查订单1002尾号0000的状态"),
+        ("③ 催单安抚（S-1）", "订单1001尾号8823都三天了还没发货"),
+        ("④ 转人工落单", "我要投诉，赔偿我的损失"),
+        ("⑤ 缺参追问", "我想查一下订单1001的物流"),
+        ("⑥ 查物流", "查物流1002尾号4410"),
+    ]
+    s1, s2 = st.columns(2)
+    for i, (label, question) in enumerate(scenes):
+        target = s1 if i % 2 == 0 else s2
+        if target.button(label, use_container_width=True, key=f"scene-{i}"):
+            submit(question)
+            st.rerun()
+    if view_mode == "演示视角":
+        st.markdown(
+            '<div class="quick-note">点击场景后看右侧「节点轨迹 / 工具调用详情」——'
+            '这是 Agent 与聊天机器人的区别。以上为合成数据，非真实订单</div>',
+            unsafe_allow_html=True)
+    else:
+        st.markdown('<div class="quick-note">以上为合成数据，非真实订单</div>',
+                    unsafe_allow_html=True)
+
+    # ---------- 语音输入 ----------
+    if st.session_state.show_audio:
+        with st.container(border=True):
+            audio = st.audio_input("录音转文字", key="voice")
+            if audio is not None:
+                with st.spinner("正在识别语音…"):
+                    text = transcribe(audio.getvalue(), audio.type or "audio/wav")
+                if text and not text.startswith("["):
+                    st.session_state.show_audio = False
+                    st.session_state.pending_reply = text
                     st.rerun()
-
-# ＋ 号展开面板：照片 / 拍摄
-if st.session_state.show_plus:
-    with st.container(border=True):
-        st.caption("添加内容")
-        p1, p2 = st.columns(2)
-        with p1:
-            if st.button("照片", icon=":material/image:", use_container_width=True):
-                st.session_state.show_more = "photo"
-        with p2:
-            if st.button("拍摄", icon=":material/photo_camera:", use_container_width=True):
-                st.session_state.show_more = "camera"
-
-        if st.session_state.show_more == "photo":
-            up = st.file_uploader("选择照片", type=["png", "jpg", "jpeg"], label_visibility="collapsed")
-            if up:
-                st.session_state.pending_image = up.getvalue()
-                st.session_state.show_more = None
-                st.session_state.show_plus = False
-                st.rerun()
-        elif st.session_state.show_more == "camera":
-            cam = st.camera_input("拍照", label_visibility="collapsed")
-            if cam:
-                st.session_state.pending_image = cam.getvalue()
-                st.session_state.show_more = None
-                st.session_state.show_plus = False
-                st.rerun()
-
-if st.session_state.pending_image:
-    ic1, ic2 = st.columns([1, 3])
-    with ic1:
-        st.image(st.session_state.pending_image, width=90)
-    with ic2:
-        st.caption("图片已添加，点发送即可发出")
-        if st.button("移除图片", key="rm_img"):
-            st.session_state.pending_image = None
+                else:
+                    st.warning(text)
+    else:
+        if st.button("🎤 语音输入", use_container_width=True):
+            st.session_state.show_audio = True
             st.rerun()
 
-# ---------- 发送 ----------
-if send_clicked:
-    q = st.session_state.draft.strip()
-    img = st.session_state.pending_image
-    if q or img:
-        send_question(q or "我发了一张图片", img)
-        st.rerun()
+    # ---------- 输入框：回车发送，固定在列底部 ----------
+    typed = st.chat_input("输入订单号与手机号后四位，例如：订单1001尾号8823到哪了？")
+    active = st.session_state.pending_reply or typed
+    if active:
+        st.session_state.pending_reply = None
+        run_turn(str(active).strip())
 
-# ---------- 工具调用记录 ----------
-with st.expander("本轮工具调用记录", icon=":material/build:"):
-    if st.session_state.last_calls:
-        for c in st.session_state.last_calls:
-            st.json(c)
-    else:
-        st.caption("本轮未调用工具")
+# =========================================================
+# 证据区：仅演示视角渲染，默认可见且凭证脱敏
+# =========================================================
+with evidence_col:
+    if view_mode == "演示视角":
+        st.subheader("节点轨迹")
+        st.caption("intent_check 识别 → plan 规划 → tool_exec 执行 → result_verify 校验 → recover 恢复 → respond 回复")
+        nodes = (st.session_state.last_trace or {}).get("nodes") or []
+        if nodes:
+            chips = "".join(
+                f'<span class="node-chip {node}">{node}</span>' for node in nodes
+            )
+            st.markdown(f'<div class="trace-box">{chips}</div>',
+                        unsafe_allow_html=True)
+        else:
+            st.caption("本轮暂无轨迹")
 
-# ---------- 自动滚动到最新消息 ----------
-# 零高度 iframe，通过 key 绑定消息数，每次新增消息都重新执行滚动脚本
-_scroll_token = f"{len(st.session_state.chat)}_{st.session_state.show_audio}_{st.session_state.show_emoji}_{st.session_state.show_plus}"
-# 把 token 作为隐藏属性嵌入 HTML：内容变化会让 iframe 重新挂载，脚本随之重执行
-components.html(
-    f"""
-    <div id="scroll-token" data-token="{_scroll_token}" style="display:none;"></div>
-    <script>
-    (function() {{
-      function doScroll() {{
-        try {{
-          var doc = window.parent.document;
-          var main = doc.querySelector('section.main')
-                  || doc.querySelector('[data-testid="stMain"]')
-                  || doc.querySelector('.main')
-                  || doc.scrollingElement
-                  || doc.documentElement;
-          if (main) main.scrollTop = main.scrollHeight;
-          window.parent.scrollTo({{ top: 99999999, behavior: 'instant' }});
-        }} catch (e) {{}}
-      }}
-      requestAnimationFrame(doScroll);
-      setTimeout(doScroll, 120);
-      setTimeout(doScroll, 350);
-      setTimeout(doScroll, 600);
-    }})();
-    </script>
-    """,
-    height=0,
-)
+        st.subheader("工具调用详情")
+        if st.session_state.last_calls:
+            st.caption("入参（凭证已掩码）")
+            for call in st.session_state.last_calls:
+                st.json(mask_payload(call))
+            st.caption("原始返回（凭证已掩码）")
+            for result in tool_results():
+                st.json(mask_payload(result))
+        else:
+            st.caption("本轮未调用工具")
+
