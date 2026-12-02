@@ -136,7 +136,7 @@ ecom-agent/
 ├── ui_test.py        # 界面端到端验收（AppTest + 假模型，买家助手 20 项 + 离线演示 16 项）
 ├── test_selfchecks.py # pytest 回归入口：包装各组自检 + 界面/演示 + 组合回归 + RAG 缓存，共 14 项
 ├── pytest.ini        # pytest 配置：只收集 test_selfchecks.py，排除 test_api.py + 禁用缓存目录
-├── .github/workflows/ci.yml  # GitHub Actions：离线 pytest job + docker-build job（镜像构建+健康检查）
+├── .github/workflows/ci.yml  # GitHub Actions：regression（离线 pytest）+ docker-build（镜像构建+健康检查）
 ├── Dockerfile        # 单镜像：清华 pip 源 + 非 root + /app/data + 标准库 healthcheck
 ├── docker-compose.yml # api 默认启动 + ui profile（可选）+ agent-data 命名卷
 ├── .dockerignore     # 构建上下文排除 .env / 数据库 / 日志 / .venv
@@ -242,12 +242,12 @@ $env:SMS_DEV_MODE=0
 
 `.github/workflows/ci.yml` 在 **push / PR 到 `master`** 时跑两个 job：
 
-- `pytest`（离线回归）：安装 `requirements.txt` 后执行 `python -m pytest`，不调 API、无需 `.env`。任一用例失败 pytest 非零退出，Job 随之失败。主项目实跑 **14/14**（2026-12-02，约 28s，含 RAG 缓存失效自检）；此前 13/13 为扩样后、12/12 为扩样前数字。
+- `regression`（离线回归）：job 名取自 CI 实际 check context；安装 `requirements.txt` 后执行 `python -m pytest`，不调 API、无需 `.env`。任一用例失败 pytest 非零退出，Job 随之失败。主项目实跑 **14/14**（2026-12-02，约 28s，含 RAG 缓存失效自检）；此前 13/13 为扩样后、12/12 为扩样前数字。
 - `docker-build`（镜像检查）：`docker build` 后起容器轮询 `/health`，**不需要真实 API key**。
 
 推送到远端后 Actions 才会真正运行；上面是本地等价验证的结果。
 
-> 说明：自动触发与失败标记由工作流保证；「失败禁止合并」还需在 GitHub 仓库 `Settings → Branches` 给 `master` 配置 branch protection，勾选要求该 check 通过——这是仓库侧设置，不在代码内。
+> 分支保护（2026-12-02 已配置，仓库侧设置，不在代码内）：仓库默认分支为 `master`，其 branch protection 要求 `regression` 与 `docker-build` 两个 check 通过且分支保持最新（strict=true），禁止强推与删分支；`enforce_admins=false` 保留管理员紧急处置能力，未强制 PR review（单人仓库）。远端实测：push `07aae89` 触发 Run `46835464590`，两个 job 全绿。
 
 ### 5. 可观测日志（P1 新增）
 
@@ -291,7 +291,7 @@ docker compose down              # 停容器、保留数据卷
 
 可写文件（DB / 日志 / checkpoint / 政策向量）全部经 `DATA_DIR` 等环境变量落到 `/app/data` 命名卷；代码层 `config.py` / `db.py` / `obs.py` / `agent.py` 均支持这些变量，本地不设时行为不变。Dockerfile 用清华 pip 源加速依赖安装。
 
-**实跑验收（2026-12-02，副本环境）**：`health` 返回 `status=ok`、`mode=demo`、`db=/app/data/ecom.db`；容器内 `pytest` 12 passed；六条路径全部指向 `/app/data/...`；`/chat` 发出 UTF-8 请求后节点轨迹为 `intent_check→plan→tool_exec→result_verify→respond`，`/runs/{run_id}` 返回 `found=true`、`tool_count=1`、`failed_count=0`。构建首次 77.8s（pip 55.4s，之后依赖层走缓存）。
+**实跑验收（2026-12-02，副本环境，扩样前口径）**：`health` 返回 `status=ok`、`mode=demo`、`db=/app/data/ecom.db`；容器内 `pytest` 12 passed（扩样前数字；当前主项目为 14/14，容器环境未单独重跑）；六条路径全部指向 `/app/data/...`；`/chat` 发出 UTF-8 请求后节点轨迹为 `intent_check→plan→tool_exec→result_verify→respond`，`/runs/{run_id}` 返回 `found=true`、`tool_count=1`、`failed_count=0`。构建首次 77.8s（pip 55.4s，之后依赖层走缓存）。
 
 > 边界：① 限速是 `security.py` 的进程内内存态，多副本需换 Redis；② `obs.jsonl` 是单进程追加写，多进程需集中收集；③ 因此当前只做单实例，`ui` profile 仅用于演示，真实模式优先只起 `api`。CI 的 `docker-build` job 只做镜像构建 + 健康检查，不跑真实模型评测。
 
