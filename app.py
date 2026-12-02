@@ -23,19 +23,24 @@ st.set_page_config(page_title="智能购物助手", page_icon="🛍️", layout=
 
 st.markdown("""
 <style>
-.block-container{max-width:1200px;padding:18px 0 24px 0;}
+.block-container{max-width:1200px;padding:12px 24px 24px 24px;}
 div[data-testid="stAppViewContainer"]{background:#f5f7fb;}
 [data-testid="stHeader"]{background:#f5f7fb;}
-.assist-head{background:#fff;border:1px solid #e7ebf2;border-radius:14px;
-  padding:12px 20px;margin-bottom:14px;box-shadow:0 2px 8px rgba(0,0,0,.03);}
-.assist-head h1{font-size:17px;margin:0;color:#2b2b2b;letter-spacing:.3px;}
+.assist-head{background:#fff;border:1px solid #e7ebf2;border-left:4px solid #4f7cff;
+  border-radius:14px;padding:14px 22px;margin-bottom:12px;box-shadow:0 2px 8px rgba(0,0,0,.03);}
+.assist-head h1{font-size:18px;margin:0;color:#2b2b2b;letter-spacing:.3px;}
 .assist-head span{font-size:12px;color:#8892a4;margin-left:10px;}
+div[data-testid="stChatMessage"]{border-radius:12px;padding:10px 14px;margin:7px 0;
+  border:1px solid #e7ebf2;background:#fff;}
+div[data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]){
+  background:#eef4ff;border-color:#d7e3fb;}
+.bubble-ts{font-size:11px;color:#9aa3b2;margin-top:3px;}
 .node-chip{display:inline-block;padding:3px 9px;margin:2px 3px;border-radius:12px;
   background:#e8eefc;border:1px solid #cfdbf7;color:#34509a;font-size:11px;font-weight:600;}
 .node-chip.recover{background:#fff0e8;border-color:#ffd0b0;color:#b35a20;}
 .node-chip.respond{background:#e7f6ee;border-color:#bfe6cf;color:#20794a;}
 .trace-box{background:#fff;border:1px solid #e7ebf2;border-radius:10px;padding:10px 12px;}
-.quick-note{font-size:11px;color:#9aa3b2;margin-top:2px;}
+.quick-note{font-size:11px;color:#9aa3b2;margin-top:8px;}
 .stButton>button{border-radius:9px;}
 </style>
 """, unsafe_allow_html=True)
@@ -109,7 +114,10 @@ def render_bubble(role, content, ts=""):
         body = html.escape(str(content)).replace("\n", "<br>")
         st.markdown(body, unsafe_allow_html=True)
         if ts:
-            st.caption(ts)
+            st.markdown(
+                f'<div class="bubble-ts">{html.escape(ts)}</div>',
+                unsafe_allow_html=True,
+            )
 
 
 def run_turn(question):
@@ -180,17 +188,22 @@ if run_mode.startswith("离线"):
 else:
     st.caption("真实模式会调用百炼 API；账户欠费时会返回 [API错误 400]，请改用离线演示。")
 
-chat_col, evidence_col = st.columns([2, 1], gap="medium")
+view_mode = st.radio(
+    "视角", ["买家视角", "演示视角"], horizontal=True,
+    key="view_mode", label_visibility="collapsed",
+)
+
+# 买家视角用单列占满宽度；演示视角才分出证据列
+if view_mode == "演示视角":
+    chat_col, evidence_col = st.columns([2, 1], gap="medium")
+else:
+    chat_col = st.container()
+    evidence_col = None
 
 # =========================================================
 # 主区：对话气泡 + 输入框 + 快捷提问
 # =========================================================
 with chat_col:
-    view_mode = st.radio(
-        "视角", ["买家视角", "演示视角"], horizontal=True,
-        key="view_mode", label_visibility="collapsed",
-    )
-
     # ---------- 对话气泡（历史）----------
     for item in st.session_state.chat:
         render_bubble(
@@ -209,10 +222,9 @@ with chat_col:
         ("⑤ 缺参追问", "我想查一下订单1001的物流"),
         ("⑥ 查物流", "查物流1002尾号4410"),
     ]
-    s1, s2 = st.columns(2)
+    scene_cols = st.columns(3)
     for i, (label, question) in enumerate(scenes):
-        target = s1 if i % 2 == 0 else s2
-        if target.button(label, use_container_width=True, key=f"scene-{i}"):
+        if scene_cols[i % 3].button(label, use_container_width=True, key=f"scene-{i}"):
             submit(question)
             st.rerun()
     if view_mode == "演示视角":
@@ -252,8 +264,8 @@ with chat_col:
 # =========================================================
 # 证据区：仅演示视角渲染，默认可见且凭证脱敏
 # =========================================================
-with evidence_col:
-    if view_mode == "演示视角":
+if view_mode == "演示视角" and evidence_col is not None:
+    with evidence_col:
         st.subheader("节点轨迹")
         st.caption("intent_check 识别 → plan 规划 → tool_exec 执行 → result_verify 校验 → recover 恢复 → respond 回复")
         nodes = (st.session_state.last_trace or {}).get("nodes") or []
@@ -276,4 +288,3 @@ with evidence_col:
                 st.json(mask_payload(result))
         else:
             st.caption("本轮未调用工具")
-
