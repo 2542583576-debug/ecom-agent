@@ -10,6 +10,7 @@
 - 限速用滑动窗口，按 key 计数，窗口过了自动恢复；同一 key 的失败尝试单独计数。
 - 全部内存态、进程内，单实例部署适用；多实例需换成 Redis（见 PRD 局限）。
 """
+import config
 import os
 import re
 import secrets

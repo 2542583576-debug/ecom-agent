@@ -27,3 +27,34 @@ jobs:
       - name: Offline regression
         # 全部用例走假模型/合成轨迹，不依赖 .env、不调用真实 API
         run: python -m pytest
+
+  docker-build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build image
+        run: docker build -t ecom-agent:ci .
+
+      - name: Healthcheck in container
+        run: |
+          docker run -d --name ecom-ci -p 18000:8000 \
+            -e DEMO_MODE=1 -e SMS_DEV_MODE=1 -e BAILIAN_API_KEY= ecom-agent:ci
+          python - <<'PY'
+          import time, urllib.request
+          url = "http://127.0.0.1:18000/health"
+          for _ in range(30):
+              try:
+                  with urllib.request.urlopen(url, timeout=2) as r:
+                      print(r.read().decode())
+                      break
+              except Exception:
+                  time.sleep(1)
+          else:
+              raise SystemExit("healthcheck failed")
+          PY
+
+      - name: Cleanup
+        if: always()
+        run: docker rm -f ecom-ci

@@ -1,4 +1,5 @@
 .env
+# .env.example 是模板，需提交，不要忽略
 .venv/
 __pycache__/
 tickets.json
@@ -8,3 +9,7 @@ checkpoints.sqlite3
 checkpoints.sqlite3-*
 obs.jsonl
 .idea/
+policy_vectors.json
+.last_run_id
+# 波动统计原始输出，本地复盘用，不提交
+stability_*.txt

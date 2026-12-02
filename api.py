@@ -14,9 +14,10 @@
 - 每个请求独立 RunTrace；session_id 由调用方传入，不传即无状态。
 - 安全层独立在 security.py：短信验证码 + 滑动窗口限速，默认不强制。
 """
+import config
 import os
 import re
-from typing import Optional
+from typing import Optional,List,Literal
 
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -51,6 +52,7 @@ class ChatResponse(BaseModel):
     calls: list
     nodes: list
     ticket_count: int
+    run_id: Optional[str] = None
 
 
 class SendCodeRequest(BaseModel):
@@ -71,6 +73,71 @@ class TicketOut(BaseModel):
     reason: str
     status: str
     created_at: str
+    updated_at: str = ""
+    assignee: Optional[str] = None
+    priority: str = "普通"
+    closed_at: Optional[str] = None
+    version: int = 1
+    first_response_at: Optional[str] = None
+    due_at: Optional[str] = None
+    is_overdue: bool = False
+
+class TicketTransitionIn(BaseModel):
+    next_status: Literal["处理中", "已关闭"]
+    assignee: Optional[str] = None
+    note: Optional[str] = None
+    expected_version: Optional[int] = None
+
+
+class TicketTransitionOut(BaseModel):
+    ticket_id: str
+    from_status: str
+    to_status: str
+    ok: bool = True
+    message: Optional[str] = None
+    updated_at: Optional[str] = None
+    closed_at: Optional[str] = None
+    version: Optional[int] = None
+    conflict: bool = False
+
+
+
+class RunEventOut(BaseModel):
+    seq: int
+    run_id: str
+    session_id: Optional[str] = None
+    event: str
+    node: str
+    tool_name: Optional[str] = None
+    ok: Optional[bool] = None
+    duration_ms: Optional[float] = None
+    detail: Optional[dict] = None
+    created_at: str
+
+class TicketEventOut(BaseModel):
+    seq: int
+    event: str
+    from_status: Optional[str] = None
+    to_status: Optional[str] = None
+    actor: Optional[str] = None
+    note: Optional[str] = None
+    detail: Optional[dict] = None
+    created_at: str
+
+
+class TicketEventsOut(BaseModel):
+    ticket_id: str
+    found: bool
+    events: list[TicketEventOut]
+    summary: dict
+
+
+
+class RunTimelineOut(BaseModel):
+    run_id: str
+    found: bool
+    events: list[RunEventOut]
+    summary: dict
 
 
 def _client_ip(request: Request):
@@ -139,9 +206,97 @@ def chat(req: ChatRequest, request: Request):
         calls=calls,
         nodes=trace.nodes,
         ticket_count=store.ticket_count(),
+        run_id=trace.run_id,
+    )
+
+@app.post("/tickets/{ticket_id}/transition", response_model=TicketTransitionOut)
+def transition_ticket_api(ticket_id: str, payload: TicketTransitionIn):
+    try:
+        result = store.transition_ticket(
+            ticket_id=ticket_id,
+            next_status=payload.next_status,
+            assignee=payload.assignee,
+            note=payload.note,
+            expected_version=payload.expected_version,
+            require_note=True,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    if not result.get("ok", True):
+        code = result.get("code", "invalid_transition")
+        detail = {
+            "message": result.get("message") or result.get("msg") or "工单状态流转失败",
+            "code": code,
+        }
+        if result.get("current_version") is not None:
+            detail["current_version"] = result["current_version"]
+        status_code = 400 if code == "note_required" else 409
+        raise HTTPException(status_code=status_code, detail=detail)
+
+    return TicketTransitionOut(
+        ticket_id=result.get("ticket_id", ticket_id),
+        from_status=result.get("from_status", ""),
+        to_status=result.get("to_status", payload.next_status),
+        ok=True,
+        message=result.get("message") or result.get("msg"),
+        updated_at=result.get("updated_at"),
+        closed_at=result.get("closed_at"),
+        version=result.get("version"),
+        conflict=False,
     )
 
 
 @app.get("/tickets", response_model=list[TicketOut])
-def tickets():
-    return store.load_tickets()
+def tickets(
+    status: Optional[str] = None,
+    priority: Optional[str] = None,
+    assignee: Optional[str] = None,
+    since: Optional[str] = None,
+    until: Optional[str] = None,
+    limit: Optional[int] = None,
+    offset: int = 0,
+):
+    return store.load_tickets(
+        status=status, priority=priority, assignee=assignee,
+        since=since, until=until, limit=limit, offset=offset,
+    )
+
+
+@app.get("/runs/{run_id}", response_model=RunTimelineOut)
+def run_timeline(run_id: str):
+    """按真实写入顺序还原一次运行的事件时间线，含失败与工单流转审计。"""
+    events = store.load_run_events(run_id)
+    node_events = [e for e in events if e["event"] == "node"]
+    tool_events = [e for e in events if e["tool_name"]]
+    failed_events = [e for e in events if e["ok"] is False]
+
+    return RunTimelineOut(
+        run_id=run_id,
+        found=bool(events),
+        events=events,
+        summary={
+            "event_count": len(events),
+            "node_count": len(node_events),
+            "tool_count": len(tool_events),
+            "failed_count": len(failed_events),
+            "duration_total_ms": round(
+                sum(float(e["duration_ms"] or 0) for e in node_events), 3),
+            "first_ts": events[0]["created_at"] if events else None,
+            "last_ts": events[-1]["created_at"] if events else None,
+        },
+    )
+@app.get("/tickets/{ticket_id}/events", response_model=TicketEventsOut)
+def ticket_events(ticket_id: str):
+    """按真实写入顺序还原一张工单的完整生命周期。"""
+    events = store.load_ticket_events(ticket_id)
+    return TicketEventsOut(
+        ticket_id=ticket_id,
+        found=bool(events),
+        events=events,
+        summary={
+            "event_count": len(events),
+            "first_ts": events[0]["created_at"] if events else None,
+            "last_ts": events[-1]["created_at"] if events else None,
+        },
+    )

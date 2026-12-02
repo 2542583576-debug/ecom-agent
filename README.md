@@ -8,8 +8,8 @@
 
 - **目标使用者**：电商买家，自助查订单与物流。
 - **锁定的一段流程**：订单 + 物流查询。
-- **身份校验**：订单号 + 手机号后四位双因子（M-1 已交付，参数断言 11/11）。
-- **不做什么**：坐席工作台、用户可见的人工确认关卡、通用政策问答、改地址/催发货、RAG/MCP/PostgreSQL/Docker。底层 `human_gate` 节点仅作 checkpoint 工程证据，界面不暴露。详见 `PRD.md`。
+- **身份校验**：订单号 + 手机号后四位双因子（M-1 已交付，参数断言 18/18）。
+- **不做什么**：坐席工作台、用户可见的人工确认关卡、通用政策问答、改地址/催发货、RAG/MCP/PostgreSQL。Docker 已补为**部署可复现性工程项**（单镜像、单实例、命名卷），不宣称生产高可用，不改变上述业务口径。底层 `human_gate` 节点仅作 checkpoint 工程证据，界面不暴露。详见 `PRD.md`。
 
 ## 项目亮点
 
@@ -73,8 +73,8 @@
 - 界面：Streamlit 1.67（买家对话形态 + 演示视角证据层）
 - API：FastAPI + uvicorn（`api.py`，`/chat`、`/tickets`、`/health`、`/verify/send`、`/verify/confirm`）
 - 安全：短信验证码 + 滑动窗口限速（`security.py`，自检 9/9）；默认不强制，保住既有评测口径
-- 数据：SQLite `ecom.db` 存订单/物流/工单；工单用自增主键 + 唯一约束，10 并发不撞号（自检 6/6）
-- 可观测：结构化 JSONL 日志（`obs.py` → `obs.jsonl`），节点耗时随 checkpoint 持久化，按 `run_id` / `session_id` 可查 P50/P95（自检 8/8）
+- 数据：SQLite `ecom.db` 存订单/物流/工单；工单用自增主键 + 唯一约束，10 并发不撞号（自检 23/23）
+- 可观测：结构化 JSONL 日志（`obs.py` → `obs.jsonl`），节点耗时随 checkpoint 持久化，按 `run_id` / `session_id` 可查 P50/P95（自检 12/12）
 - 兼容：`TICKETS_FILE` 指向 `.json` 时走旧 JSON 后端，**仅供 eval/ui_test 临时目录隔离使用**，生产默认走 DB
 
 ## Agent 状态图
@@ -101,19 +101,22 @@ intent_check → plan → tool_exec → result_verify
 **自检（不调用 API，不产生费用）**
 
 ```
-python -m pytest                   # 一条命令跑完全部自检（CI 入口，11 项，不调 API）
-python eval.py --identitycheck     # 身份绑定闭环：四类样例 × 两个工具（12 项）
+python -m pytest                   # 一条命令跑完全部自检（CI 入口，14 项，不调 API）
+python eval.py --identitycheck     # 身份绑定闭环：18 组样例 × 两个工具（实跑 35 项）
 python eval.py --ticketcheck       # M-3 落单聚合：一轮多工具失败只落一张工单
-python eval.py --selftest          # 断言器自检
+python eval.py --selftest          # 断言器自检 + 输出护栏（12 项，实跑 12/12）
+python eval.py --combocheck        # 组合回归：部分失败只落一单 + 多轮不串单（2 项，实跑 2/2）
+python rag_eval.py --cachecheck    # 向量缓存失效自检（5 项，假 embedding 不调 API）
+python rag_eval.py                 # RAG 命中/拒答实测（真实 embedding，50 条标注）
 python eval.py --graphcheck        # 真实状态图 + 假模型
 python eval.py --checkpointcheck   # 底层 checkpoint + 中断续跑 + 跨进程恢复（6 项，界面不暴露）
-python eval.py --dbcheck           # P1 数据层：10 并发建单 + FastAPI 接口（假模型，6 项）
+python eval.py --dbcheck           # P1 数据层：10 并发建单 + FastAPI 接口（假模型，23 项）
 python eval.py --securitycheck     # P1 安全：验证码生命周期 + 限速 + 强制开关（9 项）
-python eval.py --obscheck          # P1 可观测：脱敏 + P50/P95 + 日志结构 + 写失败降级（8 项）
+python eval.py --obscheck          # P1 可观测：脱敏 + P50/P95 + 日志结构 + 写失败降级（12 项）
 python ui_test.py                  # 界面端到端：买家助手 20 项 + 离线演示 16 项（AppTest + 假模型）
 ```
 
-`pytest.ini` 默认只收集 `test_selfchecks.py`，并显式排除 `test_api.py`（早期手动连通性脚本，导入阶段就会直调百炼，不能进 CI）。全部 pytest 用例走假模型/合成轨迹，**不需要 `.env`**。
+`pytest.ini` 默认只收集 `test_selfchecks.py`，并显式排除 `test_api.py`（早期手动连通性脚本，导入阶段就会直调百炼，不能进 CI）。全部 pytest 用例走假模型/合成轨迹，**不需要 `.env`**；主项目实跑 **14/14**（2026-12-02，含 RAG 缓存失效自检）；此前 13/13 为扩样后数字、12/12 为扩样前数字。
 
 ## 目录结构
 
@@ -125,20 +128,27 @@ ecom-agent/
 ├── security.py       # 短信验证码生命周期 + 滑动窗口限速（默认不强制）
 ├── obs.py            # 结构化 JSONL 日志：节点耗时、run 汇总、脱敏、P50/P95
 ├── api.py            # FastAPI 服务：/chat、/tickets、/health、/verify/*
-├── eval.py           # 自动评测：16 条 C 端用例 + 节点路径断言 + 九组自检
+├── eval.py           # 自动评测：26 条 C 端用例 + 节点路径断言 + 分组自检 + --smoke 分层 + --combocheck 组合回归
+├── eval_cases.jsonl  # 数据驱动评测用例（T17–T26，新增用例不改代码）
+├── stability.ps1     # 三次波动统计：独立进程连跑 smoke，保留原始输出，全过才 exit 0
 ├── app.py            # Streamlit 买家助手（对话气泡 + 双视角 + 离线演示模式）
 ├── demo_chat.py      # 离线演示假模型：驱动真实状态图，不调 API
 ├── ui_test.py        # 界面端到端验收（AppTest + 假模型，买家助手 20 项 + 离线演示 16 项）
-├── test_selfchecks.py # pytest 回归入口：包装九组自检 + 界面/演示，共 11 项
-├── pytest.ini        # pytest 配置：只收集 test_selfchecks.py，排除 test_api.py
-├── .github/workflows/ci.yml  # GitHub Actions：push/PR 到 master 自动跑 pytest
+├── test_selfchecks.py # pytest 回归入口：包装各组自检 + 界面/演示 + 组合回归 + RAG 缓存，共 14 项
+├── pytest.ini        # pytest 配置：只收集 test_selfchecks.py，排除 test_api.py + 禁用缓存目录
+├── .github/workflows/ci.yml  # GitHub Actions：离线 pytest job + docker-build job（镜像构建+健康检查）
+├── Dockerfile        # 单镜像：清华 pip 源 + 非 root + /app/data + 标准库 healthcheck
+├── docker-compose.yml # api 默认启动 + ui profile（可选）+ agent-data 命名卷
+├── .dockerignore     # 构建上下文排除 .env / 数据库 / 日志 / .venv
+├── .env.docker.example # Compose 变量模板（仅安全默认值，无真实密钥）
 ├── test_api.py       # 早期 API 连通性脚本（直调真实 API，已被 CI 排除）
 ├── .env              # 模型配置（API Key / Base URL / 模型名）※不提交
 ├── .gitignore        # 忽略 .env / .venv / __pycache__ / *.db / *.sqlite3*
-├── ecom.db           # SQLite 业务数据（订单/物流/工单，运行时生成）
+├── ecom.db           # SQLite 业务数据（订单/物流/工单，运行时生成；容器内落到 /app/data）
 ├── tickets.json      # 旧工单文件；仅测试隔离时写入，生产不再使用
-├── checkpoints.sqlite3  # 会话 checkpoint（运行时生成）
-├── obs.jsonl         # 结构化可观测日志（运行时生成，已 gitignore）
+├── checkpoints.sqlite3  # 会话 checkpoint（运行时生成；容器内落到 /app/data）
+├── obs.jsonl         # 结构化可观测日志（运行时生成，已 gitignore；容器内落到 /app/data）
+├── policy_vectors.json # 政策向量缓存（运行时生成；容器内落到 /app/data）
 └── requirements.txt  # streamlit / langgraph / checkpoint-sqlite / fastapi / uvicorn / pytest
 ```
 
@@ -158,12 +168,13 @@ python -m venv .venv
 **只看离线演示可以跳过这一步直接到第 3 步**——离线模式不读 `.env`、不调 API。要用真实模型时，在项目根目录新建 `.env`（不要提交）：
 
 ```
-BAILIAN_API_KEY=你的百炼APIKey
-BAILIAN_BASE_URL=https://你的接入点.cn-beijing.maas.aliyuncs.com/compatible-mode/v1
+# 真实模型模式：取消注释并填入从控制台复制的真实值（必须保持 ASCII，不要写中文占位词）
+BAILIAN_API_KEY=<粘贴百炼控制台复制的完整 key>
+BAILIAN_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1
 BAILIAN_MODEL=qwen-plus-2025-12-01
 ```
 
-> Base URL 从百炼控制台"模型服务 → 已开通模型 → 查看调用信息"复制，不要手打。
+> Base URL 从百炼控制台"模型服务 → 已开通模型 → 查看调用信息"复制，不要手打。密钥通常以 `sk-` 开头；`agent.py` 会自动加 `Authorization: Bearer`，不要把 `Bearer` 写进 key。三行都不能出现中文占位词（如"你的""请填写"），否则真实模型评测会直接报错。也可直接 `Copy-Item .env.example .env` 用干净模板起步。
 
 ### 3. 三种运行方式
 
@@ -226,10 +237,15 @@ $env:SMS_DEV_MODE=0
 ### 4. CI 回归（pytest + GitHub Actions）
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest    # 11 项，约 5 秒，不调 API、无需 .env
+.\.venv\Scripts\python.exe -m pytest    # 14 项，不调 API、无需 .env
 ```
 
-`.github/workflows/ci.yml` 在 **push / PR 到 `master`** 时安装 `requirements.txt` 并执行 `python -m pytest`。任一用例失败 pytest 非零退出，CI Job 随之失败。已在**无 `.env` 的隔离副本**中实跑 11/11，验证了 CI 等效环境；推送到远端后 Actions 才会真正运行。
+`.github/workflows/ci.yml` 在 **push / PR 到 `master`** 时跑两个 job：
+
+- `pytest`（离线回归）：安装 `requirements.txt` 后执行 `python -m pytest`，不调 API、无需 `.env`。任一用例失败 pytest 非零退出，Job 随之失败。主项目实跑 **14/14**（2026-12-02，约 28s，含 RAG 缓存失效自检）；此前 13/13 为扩样后、12/12 为扩样前数字。
+- `docker-build`（镜像检查）：`docker build` 后起容器轮询 `/health`，**不需要真实 API key**。
+
+推送到远端后 Actions 才会真正运行；上面是本地等价验证的结果。
 
 > 说明：自动触发与失败标记由工作流保证；「失败禁止合并」还需在 GitHub 仓库 `Settings → Branches` 给 `master` 配置 branch protection，勾选要求该 check 通过——这是仓库侧设置，不在代码内。
 
@@ -247,6 +263,38 @@ print(obs.summarize_by_node(events))   # 每节点 count / p50_ms / p95_ms / min
 
 > 边界：当前 P50/P95 是**假模型演示 run** 的实测值，用于验证埋点链路，**不是生产延迟指标**；真实延迟需百炼恢复后跑真实全量评测采集。日志是单进程追加写，多进程部署需要集中日志收集（如文件采集 + 时序库）。
 
+### 6. Docker 部署（部署可复现性，2026-12-02 新增）
+
+定位：**单镜像、单实例、命名卷持久化、非 root 运行、健康检查**。只证明"一次构建、处处复现"，不代表生产高可用，也不改变任何业务/评测口径。
+
+```powershell
+# 默认离线演示模式（不调 API、不需要 .env）
+$env:DEMO_MODE = "1"
+$env:SMS_DEV_MODE = "1"
+$env:API_PORT = "18000"          # 宿主机端口，避开可能被占用的 8000
+
+docker compose up -d --build api
+Invoke-RestMethod "http://localhost:18000/health" | ConvertTo-Json
+
+# 可选：拉起 Streamlit 界面（8501），与 api 共用同一镜像和命名卷
+docker compose --profile ui up -d ui
+
+# 容器内回归与路径核验
+docker compose exec -T api python -m pytest
+docker compose exec -T api python -c "import agent,db,obs; print(agent.TICKETS_FILE); print(db.DB_PATH); print(agent.CHECKPOINT_DB)"
+
+docker compose down              # 停容器、保留数据卷
+# docker compose down -v         # 仅需要彻底清空合成数据时才加 -v
+```
+
+真实模型模式才设 `DEMO_MODE=0` 并把 `BAILIAN_API_KEY` 作为运行时环境变量注入（`.env.docker.example` 里有模板）；**密钥不写进镜像、不写进 Dockerfile**。Compose 用 `${...}` 从项目根 `.env` 插值，但不会把整个 `.env` 复制进容器。
+
+可写文件（DB / 日志 / checkpoint / 政策向量）全部经 `DATA_DIR` 等环境变量落到 `/app/data` 命名卷；代码层 `config.py` / `db.py` / `obs.py` / `agent.py` 均支持这些变量，本地不设时行为不变。Dockerfile 用清华 pip 源加速依赖安装。
+
+**实跑验收（2026-12-02，副本环境）**：`health` 返回 `status=ok`、`mode=demo`、`db=/app/data/ecom.db`；容器内 `pytest` 12 passed；六条路径全部指向 `/app/data/...`；`/chat` 发出 UTF-8 请求后节点轨迹为 `intent_check→plan→tool_exec→result_verify→respond`，`/runs/{run_id}` 返回 `found=true`、`tool_count=1`、`failed_count=0`。构建首次 77.8s（pip 55.4s，之后依赖层走缓存）。
+
+> 边界：① 限速是 `security.py` 的进程内内存态，多副本需换 Redis；② `obs.jsonl` 是单进程追加写，多进程需集中收集；③ 因此当前只做单实例，`ui` profile 仅用于演示，真实模式优先只起 `api`。CI 的 `docker-build` job 只做镜像构建 + 健康检查，不跑真实模型评测。
+
 ## 评测方案与结果
 
 评测不是简单看关键词，而是多重判定：
@@ -256,34 +304,39 @@ print(obs.summarize_by_node(events))   # 每节点 count / p50_ms / p95_ms / min
 3. **节点路径断言**：轨迹是否符合 R1~R7 规则
 4. **语义裁判（LLM-as-judge）**：关键词没命中时，让模型判断语义是否满足
 
-**当前结果（2026-11-29 实跑，C 端买家自助版本）**
+**当前结果（2026-12-02 实跑，C 端买家自助版本）**
 
 | 指标 | 结果 |
 |---|---|
-| 总体通过率 | 16/16 (100%) |
-| 关键词口径 | 15/16 (94%) |
-| 关键词口径（修复后两次） | 13/16–14/16 (81%–88%)；关键词未过但语义裁判判定满足 |
-| 语义救回（修复后两次） | 2–3 条（模型换措辞） |
-| 工具调用正确率 | 10/11 (91%) |
-| 节点路径断言 | 16/16 (100%) |
-| M-2 参数断言（工具名+单号+后四位） | 11/11 |
-| M-3 异常恢复+落单（工具失败/空返回/越权拒绝） | 3/3 (100%)（修复落单统计口径后） |
-| 真实链路单轮耗时（nudge 修复后） | 5.3–6.0s（修复前 6.5–10.2s，同一问题实测） |
+| 总体通过率 | 26/26 (100%) |
+| 关键词口径 | 26/26 (100%) |
+| 语义救回 | 0 条 |
+| 工具调用正确率 | 18/18 (100%) |
+| 节点路径断言 | 26/26 (100%) |
+| M-2 参数断言（工具名+单号+后四位） | 18/18 |
+| M-3 异常恢复+落单（两工具 × 三失败 = 6 组合） | 6/6 (100%) |
+| 真实链路单轮耗时（nudge 修复后） | 5.3–6.0s（2026-11-29 实测；本轮扩容后未单独采集） |
 | 界面端到端（`ui_test.py` 买家助手六条标准） | 20/20 |
 | 离线演示模式（`ui_test.py` 六场景 + 多轮连续点击） | 16/16 |
 | S-1 安抚收窄自检（`--soothecheck`） | 12/12；负面样例覆盖率 4/4；R-5 掩盖失败 0 条 |
 | S-1 端到端回归（主评测末尾，假模型） | 2/2（SC-E1 物流延迟补安抚 / SC-E2 查不到单丢弃伪装成功答复） |
-| P1 数据层自检（`--dbcheck`） | 6/6；10 并发建单新增 10 张、ID 唯一 10/10；FastAPI 接口通 |
+| P1 数据层自检（`--dbcheck`） | 23/23；10 并发建单新增 10 张、ID 唯一 10/10；FastAPI 接口通 |
 | P1 安全自检（`--securitycheck`） | 9/9；验证码生命周期 + 限速触发/恢复 + 强制开关 428 |
-| P1 可观测自检（`--obscheck`） | 8/8；脱敏 + P50/P95 + 日志结构 + run_id 一致 + 写失败降级 |
-| CI 回归（`python -m pytest`） | 11/11；无 `.env` 隔离副本同样 11/11 |
+| P1 可观测自检（`--obscheck`） | 12/12；脱敏 + P50/P95 + 日志结构 + run_id 一致 + 写失败降级 |
+| CI 回归（`python -m pytest`） | 14/14（2026-12-02 实跑，约 28s）；13/13 为扩样后、12/12 为扩样前数字 |
+| 冒烟分层（`eval.py --smoke`） | 12/12 + M-3 3/3；12 条主用例 + 3 条失败注入，禁用语义裁判（2026-12-02 实跑） |
+| 组合回归（`eval.py --combocheck`） | 2/2；部分失败只落一单 + 多轮不串单，假模型不调 API |
+| 断言器自检（`eval.py --selftest`） | 12/12；含 6 条输出护栏断言（否定式替换顺序陷阱） |
+| RAG 检索（`rag_eval.py`，真实 embedding） | 命中 30/30、精确 30/30、拒答 20/20（50 条标注，2026-12-02 实跑）；阈值 0.67 维持（留出集校准 0.57，全量已满分故不改） |
+| RAG 缓存失效（`rag_eval.py --cachecheck`） | 5/5；指纹复用 / 换模型重算 / 旧格式重算 / 维度不符降级，假 embedding 不调 API |
+| 波动统计（`stability.ps1`） | 扩样后三轮 12/12、12/12、12/12（2026-12-02 实跑，79/74.6/77.4s）；扩样前旧口径 8/8、7/8、8/8；本轮 FULL 再跑一次 26/26 |
 | 工单落盘数 | 生产写入 `ecom.db`（累计值，非质量指标） |
 
-> 数据来源：上表总体通过率 → M-3 共 6 行来自 `python eval.py` 实跑（真实调用模型、按量计费）；界面两行来自 `ui_test.py`（AppTest + 假模型）；S-1 三行与 P1 三行来自假模型（不调 API）；CI 一行来自 `python -m pytest` 实跑（包装调用上述自检，不重复计数）。SC-E1 / SC-E2 已抽成 `SOOTHE_E2E_CASES` + `run_soothe_e2e()`，`--soothecheck` 与 `python eval.py` 主评测**共用同一份样例**，S-1 一旦回退两侧都会失败。自检（`--selftest` / `--graphcheck` / `--checkpointcheck` / `--identitycheck` / `--ticketcheck` / `--soothecheck` / `--dbcheck` / `--securitycheck` / `--obscheck`）均使用假模型、不调 API。
+> 数据来源：上表总体通过率至 M-3 各行来自 `python eval.py` 实跑（真实调用模型、按量计费）；界面两行来自 `ui_test.py`（AppTest + 假模型）；S-1 三行与 P1 三行来自假模型（不调 API）；CI 一行来自 `python -m pytest` 实跑（包装调用上述自检，不重复计数）；冒烟与波动两行为 `--smoke` / `stability.ps1` 实跑；RAG 检索行来自 `rag_eval.py`（真实 embedding，按量计费），RAG 缓存行来自假 embedding（不调 API）。SC-E1 / SC-E2 已抽成 `SOOTHE_E2E_CASES` + `run_soothe_e2e()`，`--soothecheck` 与 `python eval.py` 主评测**共用同一份样例**，S-1 一旦回退两侧都会失败。自检（`--selftest` / `--graphcheck` / `--checkpointcheck` / `--identitycheck` / `--ticketcheck` / `--soothecheck` / `--dbcheck` / `--securitycheck` / `--obscheck` / `--cachecheck`）均使用假模型、不调 API。
 
-> **百炼已恢复，真实全量重跑成功**：充值后重跑 `python eval.py`，主用例连续两次 **16/16**，T13（催单）/T15（情绪安抚开场）均未回退。关键词口径与语义救回存在模型波动（13–14/16、2–3 条），总体通过率稳定。**同时暴露并修复了一个 DB 改造遗留**：M-3 落单统计仍读硬编码 `tickets.json`，而工单早已写入 `ecom.db`，导致首次重跑 M-3 误报 0/3；修复为按 `TICKETS_FILE` 后端统计后恢复 **3/3**。
+> **百炼已恢复，真实全量重跑成功**：充值后重跑 `python eval.py`，主用例连续两次 **16/16**，T13（催单）/T15（情绪安抚开场）均未回退。关键词口径与语义救回存在模型波动（13–14/16、2–3 条），总体通过率稳定。**同时暴露并修复了一个 DB 改造遗留**：M-3 落单统计仍读硬编码 `tickets.json`，而工单早已写入 `ecom.db`，导致首次重跑 M-3 误报 0/3；修复为按 `TICKETS_FILE` 后端统计后恢复 **3/3**。2026-12-02 扩样与护栏落地后又跑一次 FULL，仍为 **26/26**（关键词 26/26、语义救回 0、工具 18/18、节点 26/26、M-2 18/18、M-3 6/6）。
 
-> **C 端口径评测改造说明**：① 删除通用政策问答用例（C 端已删该能力）；② 所有具体订单问法加手机号后四位；③ 权限拒绝改为尾号错配；④ expect_args 逐条比对工具名 + `order_id` + `phone_tail`；⑤ 异常恢复从 2 类扩到 3 类（工具失败/空返回/越权拒绝），每类断言落单恰好 1 张。
+> **C 端口径评测改造说明**：① 删除通用政策问答用例（C 端已删该能力）；② 所有具体订单问法加手机号后四位；③ 权限拒绝改为尾号错配；④ expect_args 逐条比对工具名 + `order_id` + `phone_tail`；⑤ 异常恢复从 2 类扩到 3 类（工具失败/空返回/越权拒绝），后续再扩为两工具 × 三失败 = 6 组合，每类断言落单恰好 1 张。
 
 > **实跑波动（如实记录）**：C 端改造期间共跑 4 次全量：15/16 → 13/16 → 15/16 → 16/16，波动来自真实模型输出，非测试作弊。2026-11-29 百炼恢复后又跑 3 次：第一次 16/16 但 M-3 统计误报 0/3（已修统计口径）；修复后两次 16/16，关键词 14/16、13/16，语义救回 2、3 条，M-2 均为 10/11（第 3 次明细为 T04 缺参：模型偶尔先调工具被硬校验拒绝再追问，安全无泄露，但多一次工具调用）。
 
@@ -310,6 +363,6 @@ print(obs.summarize_by_node(events))   # 每节点 count / p50_ms / p95_ms / min
 
 ## C 端改造待办（按 PRD 范围三层）
 
-1. **必须做**：M-1 身份绑定双因子（**已交付**） / M-2 查询链路带身份参数（**已交付**：参数断言 11/11） / M-3 失败兜底 + 转人工落单（**已交付**：三类失败 3/3，每类落单 1 张）
-2. **应该做**：S-1 异常场景安抚收窄（**已交付**：`--soothecheck` 12 项、覆盖率 4/4、R-5 掩盖 0 条） / S-2 界面改买家对话（**已交付**：`ui_test.py` 20 项 / 六条标准） / S-3 评测集加越权用例（**已交付**：`--identitycheck` 12 项）
+1. **必须做**：M-1 身份绑定双因子（**已交付**） / M-2 查询链路带身份参数（**已交付**：参数断言 18/18） / M-3 失败兜底 + 转人工落单（**已交付**：六组失败 6/6，每组落单 1 张）
+2. **应该做**：S-1 异常场景安抚收窄（**已交付**：`--soothecheck` 12 项、覆盖率 4/4、R-5 掩盖 0 条） / S-2 界面改买家对话（**已交付**：`ui_test.py` 20 项 / 六条标准） / S-3 评测集加越权用例（**已交付**：`--identitycheck` 18 组样例 × 两工具，实跑 35 项）
 3. **界面不暴露**：人工确认关卡（底层节点保留作 checkpoint 工程证据）、坐席工作台术语、通用政策问答、坐席自查率指标

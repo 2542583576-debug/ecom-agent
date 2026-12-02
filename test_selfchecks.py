@@ -41,6 +41,11 @@ def test_soothe_narrowing():
     assert _eval.soothecheck(), "安抚收窄自检未全通过"
 
 
+def test_combo_regression():
+    """组合回归：一轮部分失败只落一单 + 多轮对话不串单。"""
+    assert all(_eval.run_combo_e2e()), "组合回归未全通过"
+
+
 def test_sqlite_and_api():
     """P1 数据层：10 并发建单唯一 + FastAPI 三接口冒烟。"""
     assert _eval.dbcheck(), "SQLite/FastAPI 自检未全通过"
@@ -64,3 +69,16 @@ def test_buyer_ui():
 def test_offline_demo_ui():
     """离线演示界面 12 项。"""
     assert _ui.democheck(), "离线演示验收未全通过"
+
+
+def test_rag_structure():
+    """RAG 标注集结构 + 库外拒答（CI 降级环境也通过）。"""
+    import rag_eval
+    assert rag_eval.ragcheck(), "RAG 结构化验未通过"
+
+
+def test_rag_cache_invalidation():
+    """向量缓存失效：指纹一致复用 + 换模型/旧格式/维度不符重算。"""
+    import rag_eval
+    assert all(rag_eval.cachecheck()), "RAG 缓存失效自检未全通过"
+

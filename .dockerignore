@@ -1,0 +1,17 @@
+.git
+.github
+.venv
+__pycache__
+*.py[cod]
+.env
+.env.*
+ecom.db
+ecom.db-*
+checkpoints.sqlite3
+checkpoints.sqlite3-*
+obs.jsonl
+policy_vectors.json
+tickets.json
+stability_*.txt
+.pytest_cache
+*.log

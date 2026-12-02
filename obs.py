@@ -1,11 +1,12 @@
-"""结构化可观测日志（JSONL 追加写）。
+"""结构化可观测日志（JSONL 追加写 + SQLite 审计镜像）。
 
 设计边界：
 - 只记录工程事件（节点耗时 / 一轮汇总），不记录问题原文、模型答复或凭证字段。
 - 写入失败一律静默降级，绝不影响 Agent 主流程。
-- 路径可通过 set_log_path() 注入，便于自检隔离与多实例部署。
+- 路径可通过 set_log_path() / set_db_path() 注入，便于自检隔离与多实例部署。
+- JSONL 是主日志；agent_run_events 是工程审计镜像。
 """
-
+import config
 import json
 import math
 import os
@@ -13,8 +14,11 @@ import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
-LOG_PATH = Path(os.environ.get("OBS_LOG", "obs.jsonl"))
+DATA_DIR = Path(os.environ.get("DATA_DIR", "."))
+LOG_PATH = Path(os.environ.get("OBS_LOG", DATA_DIR / "obs.jsonl"))
+DB_PATH = Path(os.environ.get("OBS_DB", DATA_DIR / "ecom.db"))
 _lock = threading.Lock()
+
 
 SENSITIVE_KEYS = {
     "phone_tail", "user_id", "verify_token", "token", "code",
@@ -31,7 +35,16 @@ def set_log_path(path):
     return old
 
 
+def set_db_path(path):
+    """切换审计库路径，返回旧路径（自检用）。"""
+    global DB_PATH
+    old = DB_PATH
+    DB_PATH = Path(path)
+    return old
+
+
 def _now_iso():
+
     return datetime.now(timezone.utc).astimezone().isoformat(timespec="milliseconds")
 
 
@@ -47,19 +60,34 @@ def redact(value):
     return value
 
 
+def _persist(record):
+    """把已脱敏事件镜像到 SQLite；任何失败都静默吞掉。"""
+    try:
+        import db as store
+        return store.save_run_event(record, path=DB_PATH)
+    except Exception:
+        return False
+
+
 def emit(event):
-    """追加一条 JSON 行。失败时返回 False，不抛异常。"""
+    """追加一条 JSON 行，并同步到审计表；失败时不影响主流程。"""
     record = redact(event)
     record.setdefault("ts", _now_iso())
+
+    written = False
     try:
         path = LOG_PATH
         with _lock:
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(record, ensure_ascii=False) + "\n")
-        return True
+        written = True
     except Exception:
-        return False
+        pass
+
+    _persist(record)
+    return written
+
 
 
 def read_events(path=None):

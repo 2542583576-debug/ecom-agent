@@ -1,0 +1,59 @@
+﻿services:
+  api:
+    build: .
+    image: ecom-agent:local
+    container_name: ecom-agent-api
+    restart: unless-stopped
+    environment:
+      DEMO_MODE: ${DEMO_MODE:-1}
+      REQUIRE_SMS: ${REQUIRE_SMS:-0}
+      SMS_DEV_MODE: ${SMS_DEV_MODE:-1}
+      SMS_CODE_TTL: ${SMS_CODE_TTL:-300}
+      SMS_MAX_ATTEMPTS: ${SMS_MAX_ATTEMPTS:-5}
+      PHONE_TAIL_HMAC_SECRET: ${PHONE_TAIL_HMAC_SECRET:-dev-only-change-me}
+      BAILIAN_API_KEY: ${BAILIAN_API_KEY:-}
+      BAILIAN_BASE_URL: ${BAILIAN_BASE_URL:-https://dashscope.aliyuncs.com/compatible-mode/v1}
+      BAILIAN_MODEL: ${BAILIAN_MODEL:-qwen-plus}
+      DATA_DIR: /app/data
+      DB_PATH: /app/data/ecom.db
+      OBS_DB: /app/data/ecom.db
+      OBS_LOG: /app/data/obs.jsonl
+      CHECKPOINT_DB: /app/data/checkpoints.sqlite3
+      POLICY_VECS_FILE: /app/data/policy_vectors.json
+      PYTHONPATH: /app
+    volumes:
+      - agent-data:/app/data
+    ports:
+      - "${API_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  ui:
+    build: .
+    image: ecom-agent:local
+    container_name: ecom-agent-ui
+    restart: unless-stopped
+    profiles: ["ui"]
+    environment:
+      DEMO_MODE: ${DEMO_MODE:-1}
+      DATA_DIR: /app/data
+      DB_PATH: /app/data/ecom.db
+      OBS_DB: /app/data/ecom.db
+      OBS_LOG: /app/data/obs.jsonl
+      CHECKPOINT_DB: /app/data/checkpoints.sqlite3
+      POLICY_VECS_FILE: /app/data/policy_vectors.json
+      PYTHONPATH: /app
+    volumes:
+      - agent-data:/app/data
+    ports:
+      - "${UI_PORT:-8501}:8501"
+    command: ["python", "-m", "streamlit", "run", "app.py", "--server.address", "0.0.0.0", "--server.port", "8501", "--server.headless", "true"]
+    healthcheck:
+      disable: true
+
+volumes:
+  agent-data:
