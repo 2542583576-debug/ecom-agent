@@ -2,7 +2,7 @@
 
 面向买家的订单/物流自助查询 Agent（求职作品集）：买家输入订单号 + 手机号后四位，Agent 自主选工具查询自己的订单状态与物流轨迹，失败时转人工并落单。核心用 LangGraph 显式状态图编排，配套可量化评测与 Streamlit 界面。
 
-> **当前状态**：PRD 与代码均已切换到 C 端买家自助口径；M-1 / M-2 / M-3 / S-1 / S-2 / S-3 已交付。附录中 18/18 等旧数字为改造前 B 端历史值，**不可用于 C 端验收**；C 端实跑数字以本文「评测方案与结果」为准。
+> **当前状态**：PRD 与代码均已切换到 C 端买家自助口径；M-1 / M-2 / M-3 / S-1 / S-2 / S-3 已交付。PRD 附录中 18/18 等旧数字为改造前 B 端历史值，**不可用于 C 端验收**；C 端实跑数字以本文「评测方案与结果」为准。
 
 ## 项目定位（C 端目标）
 
@@ -247,7 +247,7 @@ $env:SMS_DEV_MODE=0
 
 推送到远端后 Actions 才会真正运行；上面是本地等价验证的结果。
 
-> 分支保护（2026-12-02 已配置，仓库侧设置，不在代码内）：仓库默认分支为 `master`，其 branch protection 要求 `regression` 与 `docker-build` 两个 check 通过且分支保持最新（strict=true），禁止强推与删分支；`enforce_admins=false` 保留管理员紧急处置能力，未强制 PR review（单人仓库）。远端实测：push `07aae89` 触发 Run `46835464590`，两个 job 全绿。
+> 分支保护（2026-12-02 已配置，仓库侧设置，不在代码内）：仓库默认分支为 `master`，其 branch protection 要求 `regression` 与 `docker-build` 两个 check 通过且分支保持最新（strict=true），禁止强推与删分支；`enforce_admins=false` 保留管理员紧急处置能力，未强制 PR review（单人仓库）。远端实测：当前 `master` HEAD `2e08954` 触发 Run `46838227796`，`regression` 与 `docker-build` 均 success；此前 UI 提交 `07aae89` 的 Run `46835464590` 也全绿。
 
 ### 5. 可观测日志（P1 新增）
 
